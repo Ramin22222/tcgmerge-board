@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>TCGMerge board</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d1c1a;--muted:#6b6963;--line:#e3e0d8;--accent:#2f5d50;--warn:#b4432f;--warn-bg:#fbeae6;--ok:#2f6d3a;--radius:10px;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--card:#211f1d;--ink:#ecebe6;--muted:#a19e96;--line:#34322e;--accent:#7fbfa9;--warn:#f08f7b;--warn-bg:#3a201b;--ok:#8fd09a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px}
+header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:4px}
+h1{font-size:22px;margin:0}
+.sub{color:var(--muted);margin:0 0 16px;font-size:14px}
+.status{font-size:13px;color:var(--muted)}
+.status.err{color:var(--warn)}
+.people{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:16px}
+.person{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.person[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.person h3{margin:0 0 6px;font-size:15px}
+.stats{display:flex;gap:12px;font-size:13px;color:var(--muted);flex-wrap:wrap}
+.stats b{color:var(--ink);font-variant-numeric:tabular-nums}
+.stats .bad b{color:var(--warn)}
+.alert{background:var(--warn-bg);border:1px solid var(--warn);border-radius:var(--radius);padding:10px 14px;margin-bottom:16px;font-size:14px}
+.alert h2{font-size:13px;text-transform:uppercase;letter-spacing:.05em;margin:0 0 4px;color:var(--warn)}
+.alert ul{margin:0;padding-left:18px}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.col{background:color-mix(in srgb,var(--line) 35%,transparent);border-radius:var(--radius);padding:10px;min-height:120px}
+.col h2{font-size:13px;margin:2px 4px 10px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);display:flex;justify-content:space-between}
+.task{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:8px}
+.task.blocked{border-color:var(--warn);background:var(--warn-bg)}
+.task .t{font-weight:600;word-break:break-word}
+.task .n{color:var(--muted);font-weight:400;font-size:12px;margin-right:4px}
+.meta{display:flex;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-top:6px}
+.chip{padding:2px 8px;border-radius:99px;background:var(--bg);border:1px solid var(--line)}
+.chip.late{color:var(--warn);border-color:var(--warn)}
+.chip.none{color:var(--warn)}
+.blk{font-size:13px;color:var(--warn);margin-top:6px}
+.empty{color:var(--muted);font-size:13px;padding:6px 4px}
+.how{margin-top:20px;font-size:13px;color:var(--muted)}
+.how code{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+@media (max-width:860px){.cols{grid-template-columns:1fr 1fr}}
+@media (max-width:520px){.cols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>TCGMerge board</h1><span id="status" class="status">Loading…</span></header>
+  <p class="sub" id="sub">Updated by the team bot from the Telegram group.</p>
+  <div id="people" class="people"></div>
+  <div id="alert" class="alert" hidden><h2>Needs attention</h2><ul id="alertList"></ul></div>
+  <div class="cols" id="cols"></div>
+  <p class="how">To change anything, just say it in the Telegram group, or use <code>/done 4</code>, <code>/blocked 4 reason</code>, <code>/due 4 2026-12-23</code>, <code>/assign 8 Ali</code>.</p>
+</div>
+<script>
+const GIST = location.hash.slice(1).replace(/[^0-9a-f]/gi, "");
+const COLS = [["todo","To do"],["doing","In progress"],["blocked","Blocked"],["done","Done (14 days)"]];
+let data = null, filter = "";
+const $ = s => document.querySelector(s);
+function el(tag, cls, text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e;}
+function status(t, err){const s=$("#status");s.textContent=t;s.className="status"+(err?" err":"");}
+function fmtDue(d){if(!d)return "";const x=new Date(d+"T12:00:00");return x.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});}
+
+function render(){
+  if(!data) return;
+  const today = data.today, tasks = data.tasks || [];
+  const meet = data.next_meeting ? new Date(data.next_meeting) : null;
+  $("#sub").textContent = "Last change " + new Date(data.updated).toLocaleString(undefined,{weekday:"short",hour:"numeric",minute:"2-digit"}) +
+    (meet ? " · next check-in " + meet.toLocaleString(undefined,{weekday:"short",hour:"numeric",minute:"2-digit"}) : "");
+  // people
+  const ppl = $("#people"); ppl.textContent = "";
+  for (const n of data.team){
+    const mine = tasks.filter(t => t.owner === n);
+    const open = mine.filter(t => t.status==="todo"||t.status==="doing").length;
+    const blocked = mine.filter(t => t.status==="blocked").length;
+    const late = mine.filter(t => t.status!=="done" && t.due && t.due < today).length;
+    const done7 = mine.filter(t => t.status==="done" && t.done_at*1000 > Date.now()-7*864e5).length;
+    const b = el("button","person"); b.type="button"; b.setAttribute("aria-pressed", String(filter===n));
+    b.appendChild(el("h3",null,n));
+    const st = el("div","stats");
+    const add=(label,v,bad)=>{const sp=el("span",bad&&v?"bad":"");sp.appendChild(el("b",null,String(v)));sp.append(" "+label);st.appendChild(sp);};
+    add("open",open); add("done this week",done7); add("blocked",blocked,true); if(late) add("overdue",late,true);
+    b.appendChild(st);
+    b.addEventListener("click",()=>{filter = filter===n ? "" : n; render();});
+    ppl.appendChild(b);
+  }
+  // attention
+  const att = tasks.filter(t => t.status!=="done" && (t.status==="blocked" || !t.owner || (t.due && t.due < today)));
+  const al = $("#alertList"); al.textContent = ""; $("#alert").hidden = !att.length;
+  for (const t of att){
+    const why = !t.owner ? "needs an owner" : t.status==="blocked" ? "blocked" + (t.blocker ? ": " + t.blocker : "") : "overdue since " + fmtDue(t.due);
+    al.appendChild(el("li",null,`#${t.id} ${t.title}${t.owner ? " ("+t.owner+")" : ""} — ${why}`));
+  }
+  // columns
+  const cols = $("#cols"); cols.textContent = "";
+  const shown = tasks.filter(t => !filter || t.owner === filter);
+  for (const [k,label] of COLS){
+    const c = el("div","col");
+    const list = shown.filter(t => t.status === k);
+    if (k==="done") list.sort((a,b)=>b.done_at-a.done_at); else list.sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999"));
+    const h = el("h2"); h.append(label); h.appendChild(el("span",null,String(list.length))); c.appendChild(h);
+    if (!list.length) c.appendChild(el("div","empty","Nothing here"));
+    for (const t of list){
+      const d = el("div","task"+(t.status==="blocked"?" blocked":""));
+      const tt = el("div","t"); tt.appendChild(el("span","n","#"+t.id)); tt.append(t.title); d.appendChild(tt);
+      const m = el("div","meta");
+      m.appendChild(el("span","chip"+(t.owner?"":" none"), t.owner || "No owner"));
+      if (t.due && t.status!=="done"){const late=t.due<today;m.appendChild(el("span","chip"+(late?" late":""),(late?"Overdue · ":"Due ")+fmtDue(t.due)));}
+      if (!t.due && t.status!=="done") m.appendChild(el("span","chip","No deadline"));
+      d.appendChild(m);
+      if (t.status==="blocked" && t.blocker) d.appendChild(el("div","blk","Stuck on: "+t.blocker));
+      c.appendChild(d);
+    }
+    cols.appendChild(c);
+  }
+}
+
+async function load(){
+  if (!GIST){ status("This link is missing its board id. Ask Ramin for the full link.", true); return; }
+  try{
+    const r = await fetch("https://api.github.com/gists/" + GIST, {cache:"no-store", headers:{Accept:"application/vnd.github+json"}});
+    if (!r.ok) throw new Error(r.status === 403 ? "GitHub rate limit, retrying soon" : "HTTP " + r.status);
+    const g = await r.json();
+    const f = g.files && g.files["board.json"];
+    if (!f) throw new Error("no board data yet");
+    let txt = f.content;
+    if (f.truncated) txt = await (await fetch(f.raw_url, {cache:"no-store"})).text();
+    data = JSON.parse(txt); render();
+    status("Live · refreshes every 2 min");
+  }catch(e){ status(data ? "Couldn't refresh (" + e.message + "), showing last copy" : "Couldn't load the board: " + e.message, true); }
+}
+load(); setInterval(load, 120000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
